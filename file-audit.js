@@ -1,5 +1,8 @@
 import { readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import XLSX from 'xlsx';
+
+const reportColumns = ['item_id', 'item_crate_id', 'item_name', 'file_type', 'filename', 'file_path', 'reason'];
 
 export const fileTypes = [
   { column: 'item_record_file_file_name', sourceProperty: 'call:itemRecordFileName', directoryKey: 'itemFiles', prefix: 'item_record_files', properties: ['hasPart'] },
@@ -160,8 +163,20 @@ export async function auditFiles(metadata, stored, directories, logger = console
 }
 
 export async function writeMissingFilesReport(reportPath, missing) {
-  const columns = ['item_id', 'item_crate_id', 'item_name', 'file_type', 'filename', 'file_path', 'reason'];
   const quote = value => `"${String(value).replaceAll('"', '""')}"`;
-  const rows = [columns, ...missing.map(row => columns.map(column => row[column]))];
+  const rows = [reportColumns, ...missing.map(row => reportColumns.map(column => row[column]))];
   await writeFile(reportPath, `${rows.map(row => row.map(quote).join(',')).join('\r\n')}\r\n`);
+}
+
+export async function writeMissingFilesWorkbook(reportPath, missing) {
+  const filtered = missing.filter(row =>
+    row.filename.toLowerCase() !== '.ds_store' &&
+    (row.file_type !== 'cover_images' || path.posix.dirname(row.file_path).split('/').includes('original')));
+  const workbook = XLSX.utils.book_new();
+  for (const [name, records] of [['All missing', missing], ['Filtered missing', filtered]]) {
+    const rows = [reportColumns, ...records.map(row => reportColumns.map(column => row[column]))];
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), name);
+  }
+  await writeFile(reportPath, XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+  return filtered.length;
 }

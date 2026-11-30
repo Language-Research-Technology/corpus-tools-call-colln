@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { itemId } from './item-id.js';
-import { auditFiles, auditSourceFiles, fileTypes, indexFiles, matchingFiles, writeMissingFilesReport } from './file-audit.js';
+import { auditFiles, auditSourceFiles, fileTypes, indexFiles, matchingFiles, writeMissingFilesReport, writeMissingFilesWorkbook } from './file-audit.js';
 
 const { Collector, generateArcpId } = oni;
 const { languageProfileURI } = vocabs;
@@ -405,6 +405,9 @@ export async function auditStoredFiles(stored, {
   const reportPath = path.join(outputDir, 'missing-files.csv');
   await writeMissingFilesReport(reportPath, missing);
   (logger.info || logger.log)(`Wrote ${reportPath}: ${missing.length} missing file issue(s)`);
+  const workbookPath = path.join(outputDir, 'missing-files.xlsx');
+  const filteredCount = await writeMissingFilesWorkbook(workbookPath, missing);
+  (logger.info || logger.log)(`Wrote ${workbookPath}: ${missing.length} all missing, ${filteredCount} filtered missing file issue(s)`);
   return missing.length;
 }
 

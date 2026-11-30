@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import oni from 'oni-ocfl';
-import { auditFiles, auditSourceFiles, writeMissingFilesReport } from './file-audit.js';
+import XLSX from 'xlsx';
+import { auditFiles, auditSourceFiles, writeMissingFilesReport, writeMissingFilesWorkbook } from './file-audit.js';
 import { attachFiles, auditStoredFiles, populateCrate } from './index.js';
 
 const logger = { info() {}, warn() {}, error() {} };
@@ -131,6 +132,42 @@ test('writes escaped CSV with CRLF records and replaces stale findings with a he
   }
 });
 
+test('writes all and filtered workbook sheets without changing the CSV records', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'call-audit-workbook-'));
+  try {
+    const record = (file_type, file_path, filename = path.posix.basename(file_path)) => ({
+      item_id: '', item_crate_id: '', item_name: '=Literal title', file_type, filename,
+      file_path, reason: 'exported_file_not_found'
+    });
+    const records = [
+      record('item_record_files', 'item_record_files/.DS_Store'),
+      record('cover_images', 'cover_images/original/.ds_store'),
+      record('item_record_files', 'item_record_files/nested/book.txt'),
+      record('cover_images', 'cover_images/1/original/cover.jpg'),
+      record('cover_images', 'cover_images/1/thumb/cover.jpg'),
+      record('cover_images', 'cover_images/1/not-original/cover.jpg'),
+      record('cover_images', '', 'unresolved.jpg')
+    ];
+    const report = path.join(directory, 'missing-files.xlsx');
+    assert.equal(await writeMissingFilesWorkbook(report, records), 2);
+    const workbook = XLSX.read(await readFile(report), { type: 'buffer' });
+    assert.deepEqual(workbook.SheetNames, ['All missing', 'Filtered missing']);
+    assert.deepEqual(XLSX.utils.sheet_to_json(workbook.Sheets['All missing']), records);
+    assert.deepEqual(XLSX.utils.sheet_to_json(workbook.Sheets['Filtered missing']), records.slice(2, 4));
+    assert.equal(workbook.Sheets['Filtered missing'].C2.t, 's');
+    assert.equal(records.length, 7);
+    assert.equal(await writeMissingFilesWorkbook(report, []), 0);
+    const empty = XLSX.read(await readFile(report), { type: 'buffer' });
+    for (const sheet of Object.values(empty.Sheets)) {
+      assert.equal(sheet['!ref'], 'A1:G1');
+      assert.deepEqual(XLSX.utils.sheet_to_json(sheet), []);
+    }
+    await assert.rejects(writeMissingFilesWorkbook(directory, records), { code: 'EISDIR' });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('compares every source path including unreferenced files and cover derivatives', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'call-source-compare-'));
   try {
@@ -228,6 +265,9 @@ test('preserves expected filenames, reads published metadata, and checks prior-v
     assert.equal(cli.status, 0, cli.stderr);
     assert.match(cli.stdout, /Audited 1 exported file\(s\) and 2 source reference\(s\)/);
     assert.equal(await readFile(path.join(cliOutput, 'missing-files.csv'), 'utf8'), report);
+    const auditWorkbook = XLSX.read(await readFile(path.join(cliOutput, 'missing-files.xlsx')), { type: 'buffer' });
+    assert.equal(XLSX.utils.sheet_to_json(auditWorkbook.Sheets['All missing']).length, 1);
+    assert.equal(XLSX.utils.sheet_to_json(auditWorkbook.Sheets['Filtered missing']).length, 0);
     await stored.load();
     assert.equal(stored.inventory.head, 'v2');
     const physical = stored.getFile({ logicalPath: 'item_record_files/book.txt' }).contentPath;

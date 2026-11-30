@@ -76,6 +76,7 @@ The script writes the corpus RO-Crate and referenced files to the configured OCF
 ro-crate-metadata.json
 ro-crate-metadata.xlsx
 missing-files.csv
+missing-files.xlsx
 ```
 
 ### File audit
@@ -103,6 +104,8 @@ The command respects `CALL_OCFL_REPO_PATH`, `CALL_ITEM_RECORD_FILES_DIR`, `CALL_
 - `exported_file_not_found`: a source file, crate file, or link has no OCFL inventory entry or its physical content is absent.
 - `exported_path_not_file`: the exported path is not a regular file.
 - `file_entity_not_found`: an item links to existing exported content without a corresponding File entity.
+
+`missing-files.xlsx` contains the same columns in two sheets: **All missing** preserves every CSV row, while **Filtered missing** excludes `.DS_Store` filenames (case-insensitive) and includes cover images only when their path contains an `original` directory. Other item-record files remain included. Cover references without a known path are excluded from the filtered sheet because their folder cannot be verified; they remain in the full sheet and CSV. Both sheets retain their headers when empty. The workbook is regenerated alongside the unchanged CSV on every export or standalone audit.
 
 Shared missing files have one row per affected item; duplicate `hasPart`/`image` links do not duplicate rows. Unlinked File entities and source files without crate links are also checked, with blank item columns. Source comparison findings already reported through crate links are not duplicated. For source comparisons, `file_path` is the expected OCFL logical path; prefix it with `files/` to locate the default input file.
 
