@@ -4,7 +4,7 @@ A Node.js script that exports a CALL PostgreSQL database and its local files int
 
 ## What this project does
 
-Each item record becomes a repository object, linked to its contributors, languages, places, licences, and files. The script writes the corpus to an OCFL repository and generates `ro-crate-metadata.xlsx` from its metadata.
+Each item record becomes a repository object, linked to its contributors, languages, places, licences, and files. The script writes the corpus to an OCFL repository, generates `ro-crate-metadata.xlsx` from its metadata, and audits its files into `missing-files.csv`.
 
 ## Requirements
 
@@ -70,8 +70,40 @@ npm run prod -- --template /path/to/template --namespace COLLECTION_ID
 
 ## Output
 
-The script writes the corpus RO-Crate and referenced files to the configured OCFL repository and generates an Excel workbook in the working directory named:
+The script writes the corpus RO-Crate and referenced files to the configured OCFL repository. It also writes the following to `output` (override with `CALL_OUTPUT_DIR`):
 
 ```text
+ro-crate-metadata.json
 ro-crate-metadata.xlsx
+missing-files.csv
 ```
+
+### File audit
+
+Every completed export reads back the published RO-Crate and checks all `item_record_files/` and `cover_images/` File entities and item links. It resolves files through the OCFL inventory and checks that their physical content exists as a regular file, including content retained in earlier OCFL versions. This is an existence check, not a checksum/fixity audit.
+
+The crate preserves expected source filenames as `call:itemRecordFileName` and `call:coverImageFileName`. The audit also checks these against the configured source directories, using the same exact, case-sensitive matching and original-cover rules as the exporter. This includes files omitted from the export because no source match was found. Records without an expected filename are not treated as missing files.
+
+To audit the latest stored crate without accessing PostgreSQL, publishing a new OCFL version, or rebuilding the workbook:
+
+```bash
+npm run audit:files
+# Optional repository and collection overrides, as for an export:
+npm run audit:files -- --repo-path /path/to/ocfl-repo --namespace COLLECTION_ID
+```
+
+The command respects `CALL_OCFL_REPO_PATH`, `CALL_ITEM_RECORD_FILES_DIR`, `CALL_COVER_IMAGE_DIR`, `CALL_OUTPUT_DIR`, and `CALL_LOG_DIR`. It does not create a repository if the configured repository path is missing.
+
+`missing-files.csv` is replaced on each successful audit and always contains a header, even when nothing is missing. Its columns are `item_id` (database ID), `item_crate_id`, `item_name`, `file_type`, `filename`, `file_path` (OCFL logical path, blank for unlinked source references), and `reason`. Reasons are:
+
+- `source_file_not_found`: no eligible source file matches the expected filename.
+- `file_reference_not_found`: the source file exists, but the item has no corresponding file link.
+- `exported_file_not_found`: a crate file or link has no OCFL inventory entry or its physical content is absent.
+- `exported_path_not_file`: the exported path is not a regular file.
+- `file_entity_not_found`: an item links to existing exported content without a corresponding File entity.
+
+Shared missing files have one row per affected item; duplicate `hasPart`/`image` links do not duplicate rows. Unlinked File entities are also checked, with blank item columns. Unreferenced source files and generated image derivatives are not required.
+
+Older crates do not preserve expected source filenames, so their exported references can be audited, but source files omitted from those crates cannot be reconstructed. The audit logs a warning in this case; rerun the exporter to enable complete source auditing.
+
+As with existing missing-source handling, findings are logged and do not cause a nonzero exit status. Fatal errors (such as unreadable source directories, invalid metadata, or permission failures) do. Check both the CSV and run log before using the export.

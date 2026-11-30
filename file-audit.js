@@ -1,0 +1,135 @@
+import { readdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export const fileTypes = [
+  { column: 'item_record_file_file_name', sourceProperty: 'call:itemRecordFileName', directoryKey: 'itemFiles', prefix: 'item_record_files', properties: ['hasPart'] },
+  { column: 'cover_image_file_name', sourceProperty: 'call:coverImageFileName', directoryKey: 'coverImages', prefix: 'cover_images', properties: ['hasPart', 'image'], originalsOnly: true }
+];
+
+export async function indexFiles(directory) {
+  const index = new Map();
+  async function visit(relativeDirectory) {
+    const entries = await readdir(path.join(directory, relativeDirectory), { withFileTypes: true });
+    for (const entry of entries) {
+      const relativePath = path.join(relativeDirectory, entry.name);
+      if (entry.isDirectory()) await visit(relativePath);
+      else if (entry.isFile()) {
+        const matches = index.get(entry.name) || [];
+        matches.push(relativePath);
+        index.set(entry.name, matches);
+      }
+    }
+  }
+  await visit('');
+  return index;
+}
+
+export function matchingFiles(index, name, originalsOnly) {
+  return (index.get(name) || []).filter(relativePath =>
+    !originalsOnly || path.dirname(relativePath).split(path.sep).includes('original'));
+}
+
+function values(value) {
+  return value == null ? [] : [].concat(value);
+}
+
+function typeForPath(id) {
+  return typeof id === 'string' && fileTypes.find(type => id.startsWith(`${type.prefix}/`));
+}
+
+export async function auditFiles(metadata, stored, directories, logger = console) {
+  if (!Array.isArray(metadata['@graph'])) throw new Error('Cannot audit RO-Crate: @graph must be an array');
+  const graph = metadata['@graph'];
+  const entities = new Map(graph.map(entity => [entity['@id'], entity]));
+  const items = graph.filter(entity => values(entity['@type']).includes('RepositoryObject'));
+  const files = new Map();
+  const missing = [];
+  const addMissing = (item, type, filename, filePath, reason) => {
+    missing.push({
+      item_id: values(item?.['call:id']).join('; '),
+      item_crate_id: item?.['@id'] || '',
+      item_name: values(item?.name).join('; '),
+      file_type: type.prefix,
+      filename,
+      file_path: filePath,
+      reason
+    });
+  };
+  const addFile = (id, item) => {
+    const type = typeForPath(id);
+    if (!type) return;
+    if (!files.has(id)) files.set(id, { type, owners: new Set() });
+    if (item) files.get(id).owners.add(item);
+  };
+  for (const entity of graph) {
+    if (values(entity['@type']).includes('File')) addFile(entity['@id']);
+  }
+  for (const item of items) {
+    for (const property of ['hasPart', 'image']) {
+      for (const reference of values(item[property])) addFile(reference['@id'], item);
+    }
+  }
+  let sourceReferences = 0;
+  for (const type of fileTypes) {
+    const referenced = items.filter(item => values(item[type.sourceProperty]).length);
+    if (!referenced.length) continue;
+    const directory = directories[type.directoryKey];
+    let index;
+    try {
+      index = await indexFiles(directory);
+    } catch (error) {
+      throw new Error(`Cannot audit source directory ${directory}: ${error.message}`, { cause: error });
+    }
+    for (const item of referenced) {
+      for (const name of values(item[type.sourceProperty])) {
+        sourceReferences++;
+        if (typeof name !== 'string' || path.basename(name) !== name || name === '.' || name === '..') {
+          throw new Error(`Item ${item['@id']}: invalid ${type.sourceProperty} filename: ${name}`);
+        }
+        if (!matchingFiles(index, name, type.originalsOnly).length) {
+          addMissing(item, type, name, '', 'source_file_not_found');
+        } else {
+          const linked = type.properties.some(property => values(item[property]).some(reference =>
+            typeForPath(reference['@id']) === type && path.posix.basename(reference['@id']) === name));
+          if (!linked) addMissing(item, type, name, '', 'file_reference_not_found');
+        }
+      }
+    }
+  }
+  if (items.length && !sourceReferences) {
+    logger.warn('This RO-Crate has no preserved source filenames. Auditing exported references only; rerun the export to audit source files omitted from older crates.');
+  }
+  for (const [id, { type, owners }] of files) {
+    let reason;
+    const file = stored.getFile({ logicalPath: id });
+    if (!file) reason = 'exported_file_not_found';
+    else {
+      try {
+        if (!(await file.stat()).isFile()) reason = 'exported_path_not_file';
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+          throw new Error(`Cannot audit exported file ${id}: ${error.message}`, { cause: error });
+        }
+        reason = 'exported_file_not_found';
+      }
+      if (!reason && !values(entities.get(id)?.['@type']).includes('File')) reason = 'file_entity_not_found';
+    }
+    if (reason) {
+      for (const item of owners.size ? owners : [null]) {
+        addMissing(item, type, path.posix.basename(id), id, reason);
+      }
+    }
+  }
+  for (const row of missing) {
+    logger.error(`File audit: ${row.reason}: ${row.file_path || row.filename}${row.item_id ? ` (item ${row.item_id})` : ''}`);
+  }
+  (logger.info || logger.log)(`Audited ${files.size} exported file(s) and ${sourceReferences} source reference(s).`);
+  return missing;
+}
+
+export async function writeMissingFilesReport(reportPath, missing) {
+  const columns = ['item_id', 'item_crate_id', 'item_name', 'file_type', 'filename', 'file_path', 'reason'];
+  const quote = value => `"${String(value).replaceAll('"', '""')}"`;
+  const rows = [columns, ...missing.map(row => columns.map(column => row[column]))];
+  await writeFile(reportPath, `${rows.map(row => row.map(quote).join(',')).join('\r\n')}\r\n`);
+}

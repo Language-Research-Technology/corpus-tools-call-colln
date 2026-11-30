@@ -4,11 +4,12 @@ import vocabs from 'language-data-commons-vocabs';
 import excel from 'ro-crate-excel';
 import rocrate from 'ro-crate';
 import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { itemId } from './item-id.js';
+import { auditFiles, fileTypes, indexFiles, matchingFiles, writeMissingFilesReport } from './file-audit.js';
 
 const { Collector, generateArcpId } = oni;
 const { languageProfileURI } = vocabs;
@@ -345,49 +346,27 @@ export async function loadData(sql) {
   };
 }
 
-async function indexFiles(directory) {
-  const index = new Map();
-  async function visit(relativeDirectory) {
-    const entries = await readdir(path.join(directory, relativeDirectory), { withFileTypes: true });
-    for (const entry of entries) {
-      const relativePath = path.join(relativeDirectory, entry.name);
-      if (entry.isDirectory()) await visit(relativePath);
-      else if (entry.isFile()) {
-        const matches = index.get(entry.name) || [];
-        matches.push(relativePath);
-        index.set(entry.name, matches);
-      }
-    }
-  }
-  await visit('');
-  return index;
-}
-
 export async function attachFiles(corpus, items, records, directories, logger = console) {
-  const types = [
-    { column: 'item_record_file_file_name', directory: directories.itemFiles, prefix: 'item_record_files', properties: ['hasPart'] },
-    { column: 'cover_image_file_name', directory: directories.coverImages, prefix: 'cover_images', properties: ['hasPart', 'image'], originalsOnly: true }
-  ];
   const planned = [];
   let missingCount = 0;
-  for (const type of types) {
+  for (const type of fileTypes) {
+    const directory = directories[type.directoryKey];
     const referenced = records.filter(record => record[type.column] != null && record[type.column] !== '');
     if (!referenced.length) continue;
     let index;
     try {
-      index = await indexFiles(type.directory);
+      index = await indexFiles(directory);
     } catch (error) {
-      throw new Error(`Cannot scan ${type.column} directory ${type.directory}: ${error.message}`);
+      throw new Error(`Cannot scan ${type.column} directory ${directory}: ${error.message}`);
     }
     for (const record of referenced) {
       const name = record[type.column];
       if (typeof name !== 'string' || path.basename(name) !== name || name === '.' || name === '..') {
         throw new Error(`Item ${record.id}: invalid ${type.column} filename: ${name}`);
       }
-      const matches = (index.get(name) || []).filter(relativePath =>
-        !type.originalsOnly || path.dirname(relativePath).split(path.sep).includes('original'));
+      const matches = matchingFiles(index, name, type.originalsOnly);
       if (matches.length === 0) {
-        logger.error(`Item ${record.id}: ${type.column} filename ${JSON.stringify(name)} has 0 matches in ${type.directory}`);
+        logger.error(`Item ${record.id}: ${type.column} filename ${JSON.stringify(name)} has 0 matches in ${directory}`);
         missingCount++;
         continue;
       }
@@ -395,7 +374,7 @@ export async function attachFiles(corpus, items, records, directories, logger = 
       if (!item) throw new Error(`Missing crate item for item record ${record.id}`);
       for (const relativePath of matches.sort()) {
         const target = [type.prefix, ...relativePath.split(path.sep)].join('/');
-        planned.push({ item, properties: type.properties, source: path.join(type.directory, relativePath), target, name });
+        planned.push({ item, properties: type.properties, source: path.join(directory, relativePath), target, name });
       }
     }
   }
@@ -412,6 +391,33 @@ export async function attachFiles(corpus, items, records, directories, logger = 
     }
   }
   return missingCount;
+}
+
+export async function auditStoredFiles(stored, {
+  outputDir = outputDirectory(), directories = fileDirectories(), logger = console
+} = {}) {
+  const metadata = JSON.parse(await stored.getFile({ logicalPath: 'ro-crate-metadata.json' }).asString());
+  const missing = await auditFiles(metadata, stored, directories, logger);
+  mkdirSync(outputDir, { recursive: true });
+  const reportPath = path.join(outputDir, 'missing-files.csv');
+  await writeMissingFilesReport(reportPath, missing);
+  (logger.info || logger.log)(`Wrote ${reportPath}: ${missing.length} missing file issue(s)`);
+  return missing.length;
+}
+
+async function auditExistingExport(logger) {
+  Collector.mainPackage = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
+  const collector = new Collector();
+  configureCollector(collector);
+  // Unlike an export, an audit must not create a repository at a mistyped path.
+  await access(collector.repoPath);
+  await collector.connect();
+  const stored = collector.repo.object(generateArcpId(collector.namespace));
+  await stored.load();
+  if (!stored.getFile({ logicalPath: 'ro-crate-metadata.json' })) {
+    throw new Error(`No exported RO-Crate found for namespace ${collector.namespace} in ${collector.repoPath}`);
+  }
+  return auditStoredFiles(stored, { logger });
 }
 
 async function main(logger) {
@@ -447,13 +453,14 @@ async function main(logger) {
     const metadataPath = path.join(outputDir, 'ro-crate-metadata.json');
     await writeFile(metadataPath, JSON.stringify(metadata, null, 2));
     logger.info(`Wrote ${metadataPath}`);
+    const auditIssues = await auditStoredFiles(stored, { outputDir, logger });
     const workbookCrate = new ROCrate(metadata, { array: true, link: true });
     const workbook = new Workbook({ crate: workbookCrate });
     await workbook.crateToWorkbook();
     const workbookPath = path.join(outputDir, 'ro-crate-metadata.xlsx');
     await workbook.workbook.xlsx.writeFile(workbookPath);
     logger.info(`Wrote ${workbookPath}`);
-    return missingFiles;
+    return auditIssues;
   } finally {
     await sql.end();
   }
@@ -464,12 +471,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     logger = createRunLogger();
     logger.info(`Log file: ${logger.path}`);
-    logger.info('Starting export');
-    const missingFiles = await main(logger);
-    if (missingFiles) logger.warn(`Export completed with ${missingFiles} missing file reference(s); output is incomplete.`);
-    else logger.info('Export completed');
+    const auditing = process.argv[2] === 'audit';
+    const operation = auditing ? 'File audit' : 'Export';
+    logger.info(`Starting ${operation.toLowerCase()}`);
+    const missingFiles = auditing ? await auditExistingExport(logger) : await main(logger);
+    if (missingFiles) logger.warn(`${operation} completed with ${missingFiles} missing file issue(s); see missing-files.csv.`);
+    else logger.info(`${operation} completed`);
   } catch (error) {
-    if (logger) logger.error(`Export failed: ${error.message}`);
+    if (logger) logger.error(`${process.argv[2] === 'audit' ? 'File audit' : 'Export'} failed: ${error.message}`);
     else console.error(`Cannot start export logging: ${error.message}`);
     process.exitCode = 1;
   } finally {
