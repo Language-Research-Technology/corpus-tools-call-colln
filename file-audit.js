@@ -37,6 +37,50 @@ function typeForPath(id) {
   return typeof id === 'string' && fileTypes.find(type => id.startsWith(`${type.prefix}/`));
 }
 
+async function exportedFileProblem(stored, id) {
+  const file = stored.getFile({ logicalPath: id });
+  if (!file) return 'exported_file_not_found';
+  try {
+    if (!(await file.stat()).isFile()) return 'exported_path_not_file';
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+      throw new Error(`Cannot audit exported file ${id}: ${error.message}`, { cause: error });
+    }
+    return 'exported_file_not_found';
+  }
+}
+
+export async function auditSourceFiles(stored, directories, logger = console) {
+  const missing = [];
+  for (const type of fileTypes) {
+    const directory = directories[type.directoryKey];
+    let index;
+    try {
+      index = await indexFiles(directory);
+    } catch (error) {
+      throw new Error(`Cannot audit source directory ${directory}: ${error.message}`, { cause: error });
+    }
+    let count = 0;
+    const start = missing.length;
+    for (const [filename, paths] of index) {
+      for (const relativePath of paths.sort()) {
+        count++;
+        const logicalPath = [type.prefix, ...relativePath.split(path.sep)].join('/');
+        const reason = await exportedFileProblem(stored, logicalPath);
+        if (reason) {
+          missing.push({
+            item_id: '', item_crate_id: '', item_name: '', file_type: type.prefix,
+            filename, file_path: logicalPath, reason
+          });
+          logger.error(`Source comparison: ${reason}: ${path.join(directory, relativePath)} -> ${logicalPath}`);
+        }
+      }
+    }
+    (logger.info || logger.log)(`Compared ${count} source file(s) in ${directory} against OCFL: ${missing.length - start} missing or non-file destination(s).`);
+  }
+  return missing;
+}
+
 export async function auditFiles(metadata, stored, directories, logger = console) {
   if (!Array.isArray(metadata['@graph'])) throw new Error('Cannot audit RO-Crate: @graph must be an array');
   const graph = metadata['@graph'];
@@ -97,23 +141,11 @@ export async function auditFiles(metadata, stored, directories, logger = console
     }
   }
   if (items.length && !sourceReferences) {
-    logger.warn('This RO-Crate has no preserved source filenames. Auditing exported references only; rerun the export to audit source files omitted from older crates.');
+    logger.warn('This RO-Crate has no preserved source filenames. Missing database filename references cannot be checked; the source-folder comparison still checks every existing source file.');
   }
   for (const [id, { type, owners }] of files) {
-    let reason;
-    const file = stored.getFile({ logicalPath: id });
-    if (!file) reason = 'exported_file_not_found';
-    else {
-      try {
-        if (!(await file.stat()).isFile()) reason = 'exported_path_not_file';
-      } catch (error) {
-        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
-          throw new Error(`Cannot audit exported file ${id}: ${error.message}`, { cause: error });
-        }
-        reason = 'exported_file_not_found';
-      }
-      if (!reason && !values(entities.get(id)?.['@type']).includes('File')) reason = 'file_entity_not_found';
-    }
+    let reason = await exportedFileProblem(stored, id);
+    if (!reason && !values(entities.get(id)?.['@type']).includes('File')) reason = 'file_entity_not_found';
     if (reason) {
       for (const item of owners.size ? owners : [null]) {
         addMissing(item, type, path.posix.basename(id), id, reason);

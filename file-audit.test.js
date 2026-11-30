@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import oni from 'oni-ocfl';
-import { auditFiles, writeMissingFilesReport } from './file-audit.js';
+import { auditFiles, auditSourceFiles, writeMissingFilesReport } from './file-audit.js';
 import { attachFiles, auditStoredFiles, populateCrate } from './index.js';
 
 const logger = { info() {}, warn() {}, error() {} };
@@ -131,6 +131,42 @@ test('writes escaped CSV with CRLF records and replaces stale findings with a he
   }
 });
 
+test('compares every source path including unreferenced files and cover derivatives', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'call-source-compare-'));
+  try {
+    const itemFiles = path.join(directory, 'items');
+    const coverImages = path.join(directory, 'covers');
+    await mkdir(path.join(itemFiles, 'a'), { recursive: true });
+    await mkdir(path.join(itemFiles, 'b'), { recursive: true });
+    await mkdir(path.join(coverImages, 'thumbnail'), { recursive: true });
+    await writeFile(path.join(itemFiles, 'a', 'same.txt'), 'one');
+    await writeFile(path.join(itemFiles, 'b', 'same.txt'), 'two');
+    await writeFile(path.join(coverImages, 'thumbnail', 'cover.jpg'), 'thumbnail');
+    await symlink(path.join(itemFiles, 'a', 'same.txt'), path.join(itemFiles, 'link.txt'));
+    const directories = { itemFiles, coverImages };
+    const files = new Map([['item_record_files/a/same.txt', 'file']]);
+    const rows = await auditSourceFiles(storedFiles(files), directories, logger);
+    assert.deepEqual(rows.map(row => row.file_path), [
+      'item_record_files/b/same.txt', 'cover_images/thumbnail/cover.jpg'
+    ]);
+    assert.ok(rows.every(row => row.reason === 'exported_file_not_found' && row.item_id === ''));
+    const absent = new Error('missing physical content');
+    absent.code = 'ENOENT';
+    files.set('item_record_files/b/same.txt', absent);
+    files.set('cover_images/thumbnail/cover.jpg', 'directory');
+    const physicalRows = await auditSourceFiles(storedFiles(files), directories, logger);
+    assert.deepEqual(physicalRows.map(row => row.reason), ['exported_file_not_found', 'exported_path_not_file']);
+    files.set('item_record_files/b/same.txt', 'file');
+    files.set('cover_images/thumbnail/cover.jpg', 'file');
+    assert.deepEqual(await auditSourceFiles(storedFiles(files), directories, logger), []);
+    await assert.rejects(auditSourceFiles(storedFiles(files), {
+      ...directories, itemFiles: path.join(directory, 'absent')
+    }, logger), /Cannot audit source directory/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('preserves expected filenames, reads published metadata, and checks prior-version OCFL content', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'call-audit-ocfl-'));
   try {
@@ -152,7 +188,9 @@ test('preserves expected filenames, reads published metadata, and checks prior-v
     const source = path.join(directory, 'source');
     await mkdir(source);
     await writeFile(path.join(source, 'book.txt'), 'text');
-    const directories = { itemFiles: source, coverImages: source };
+    const covers = path.join(directory, 'covers');
+    await mkdir(covers);
+    const directories = { itemFiles: source, coverImages: covers };
     await attachFiles(corpus, items, data.items, directories, logger);
     const crate = corpus.crate.toJSON();
     const exportedItem = crate['@graph'].find(entity => [].concat(entity['@type']).includes('RepositoryObject'));
@@ -182,7 +220,7 @@ test('preserves expected filenames, reads published metadata, and checks prior-v
       cwd: projectRoot,
       env: {
         ...process.env, CALL_PG_URL: '', CALL_OUTPUT_DIR: cliOutput,
-        CALL_ITEM_RECORD_FILES_DIR: source, CALL_COVER_IMAGE_DIR: source,
+        CALL_ITEM_RECORD_FILES_DIR: source, CALL_COVER_IMAGE_DIR: covers,
         CALL_LOG_DIR: path.join(directory, 'logs')
       },
       encoding: 'utf8'

@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { itemId } from './item-id.js';
-import { auditFiles, fileTypes, indexFiles, matchingFiles, writeMissingFilesReport } from './file-audit.js';
+import { auditFiles, auditSourceFiles, fileTypes, indexFiles, matchingFiles, writeMissingFilesReport } from './file-audit.js';
 
 const { Collector, generateArcpId } = oni;
 const { languageProfileURI } = vocabs;
@@ -398,6 +398,9 @@ export async function auditStoredFiles(stored, {
 } = {}) {
   const metadata = JSON.parse(await stored.getFile({ logicalPath: 'ro-crate-metadata.json' }).asString());
   const missing = await auditFiles(metadata, stored, directories, logger);
+  const sourceMissing = await auditSourceFiles(stored, directories, logger);
+  const reportedPaths = new Set(missing.map(row => row.file_path).filter(Boolean));
+  missing.push(...sourceMissing.filter(row => !reportedPaths.has(row.file_path)));
   mkdirSync(outputDir, { recursive: true });
   const reportPath = path.join(outputDir, 'missing-files.csv');
   await writeMissingFilesReport(reportPath, missing);

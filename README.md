@@ -82,6 +82,8 @@ missing-files.csv
 
 Every completed export reads back the published RO-Crate and checks all `item_record_files/` and `cover_images/` File entities and item links. It resolves files through the OCFL inventory and checks that their physical content exists as a regular file, including content retained in earlier OCFL versions. This is an existence check, not a checksum/fixity audit.
 
+It also recursively compares **every regular source file** in `files/item_record_files` and `files/cover_images` (or their configured overrides) against the latest OCFL logical state. Relative paths must match exactly, not just filenames. This includes unreferenced files and all cover derivatives, not only `original` images. Files not imported by the exporter's intentional selection rules are therefore reported as missing from OCFL too; the audit does not change those import rules. Source symlinks are not followed. Each source directory's checked and missing counts are logged.
+
 The crate preserves expected source filenames as `call:itemRecordFileName` and `call:coverImageFileName`. The audit also checks these against the configured source directories, using the same exact, case-sensitive matching and original-cover rules as the exporter. This includes files omitted from the export because no source match was found. Records without an expected filename are not treated as missing files.
 
 To audit the latest stored crate without accessing PostgreSQL, publishing a new OCFL version, or rebuilding the workbook:
@@ -98,12 +100,12 @@ The command respects `CALL_OCFL_REPO_PATH`, `CALL_ITEM_RECORD_FILES_DIR`, `CALL_
 
 - `source_file_not_found`: no eligible source file matches the expected filename.
 - `file_reference_not_found`: the source file exists, but the item has no corresponding file link.
-- `exported_file_not_found`: a crate file or link has no OCFL inventory entry or its physical content is absent.
+- `exported_file_not_found`: a source file, crate file, or link has no OCFL inventory entry or its physical content is absent.
 - `exported_path_not_file`: the exported path is not a regular file.
 - `file_entity_not_found`: an item links to existing exported content without a corresponding File entity.
 
-Shared missing files have one row per affected item; duplicate `hasPart`/`image` links do not duplicate rows. Unlinked File entities are also checked, with blank item columns. Unreferenced source files and generated image derivatives are not required.
+Shared missing files have one row per affected item; duplicate `hasPart`/`image` links do not duplicate rows. Unlinked File entities and source files without crate links are also checked, with blank item columns. Source comparison findings already reported through crate links are not duplicated. For source comparisons, `file_path` is the expected OCFL logical path; prefix it with `files/` to locate the default input file.
 
-Older crates do not preserve expected source filenames, so their exported references can be audited, but source files omitted from those crates cannot be reconstructed. The audit logs a warning in this case; rerun the exporter to enable complete source auditing.
+The source-folder comparison works with older crates too, without a new export or database connection. Older crates do not preserve expected database filenames, so database references whose files are also absent from the source folders cannot be reconstructed. The audit logs a warning in this case; rerun the exporter to enable that additional check.
 
 As with existing missing-source handling, findings are logged and do not cause a nonzero exit status. Fatal errors (such as unreadable source directories, invalid metadata, or permission failures) do. Check both the CSV and run log before using the export.
