@@ -48,13 +48,15 @@ test('selects and initializes an OCFL repository root', async () => {
 });
 
 test('configures profile validation from the environment, with CLI mode taking precedence', () => {
+  const comprehensiveModeUrl = 'https://language-research-technology.github.io/ro-crate-modes/modes/comprehensive-ldac.json';
+  const objectModeUrl = 'https://language-research-technology.github.io/ro-crate-modes/modes/object-ldac.json';
   const collector = { opts: { validateWithMode: undefined } };
-  configureCollector(collector, { CALL_VALIDATE_MODE: '/modes/call.json' });
-  assert.equal(collector.modeValidator, '/modes/call.json');
+  configureCollector(collector, { CALL_VALIDATE_MODE: comprehensiveModeUrl });
+  assert.equal(collector.modeValidator, comprehensiveModeUrl);
 
-  const cliCollector = { opts: { validateWithMode: 'https://example.org/call-mode.json' } };
-  configureCollector(cliCollector, { CALL_VALIDATE_MODE: '/modes/call.json' });
-  assert.equal(cliCollector.modeValidator, 'https://example.org/call-mode.json');
+  const cliCollector = { opts: { validateWithMode: objectModeUrl } };
+  configureCollector(cliCollector, { CALL_VALIDATE_MODE: comprehensiveModeUrl });
+  assert.equal(cliCollector.modeValidator, objectModeUrl);
 });
 
 test('mode validation passes valid crates and rejects mode errors and failed mode requests', async () => {
