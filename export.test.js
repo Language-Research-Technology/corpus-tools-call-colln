@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import oni from 'oni-ocfl';
 import rocrate from 'ro-crate';
-import { attachFiles, configureCollector, createRunLogger, enrichPublisherRorIds, fileDirectories, lookupRorId, outputDirectory, populateCrate, repositoryPath } from './index.js';
+import { attachFiles, configureCollector, createRunLogger, enrichPublisherRorIds, fileDirectories, lookupRorId, outputDirectory, populateCrate, repositoryPath, validateCrateMode } from './index.js';
 
 const { ROCrate } = rocrate;
 
@@ -45,6 +45,42 @@ test('selects and initializes an OCFL repository root', async () => {
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('configures profile validation from the environment, with CLI mode taking precedence', () => {
+  const collector = { opts: { validateWithMode: undefined } };
+  configureCollector(collector, { CALL_VALIDATE_MODE: '/modes/call.json' });
+  assert.equal(collector.modeValidator, '/modes/call.json');
+
+  const cliCollector = { opts: { validateWithMode: 'https://example.org/call-mode.json' } };
+  configureCollector(cliCollector, { CALL_VALIDATE_MODE: '/modes/call.json' });
+  assert.equal(cliCollector.modeValidator, 'https://example.org/call-mode.json');
+});
+
+test('mode validation passes valid crates and rejects mode errors and failed mode requests', async () => {
+  const crate = new ROCrate({}, { alwaysAsArray: true, resolveLinks: true });
+  populateCrate(crate, 'test', fixture());
+  const mode = {
+    classes: {
+      RepositoryCollection: {
+        inputs: [{ id: 'name', name: 'name', required: true, multiple: false, type: ['text'] }]
+      }
+    }
+  };
+  const fetchMode = async () => ({ ok: true, json: async () => mode });
+
+  await validateCrateMode('https://example.org/call-mode.json', crate, fetchMode);
+  await assert.rejects(() => validateCrateMode('https://example.org/call-mode.json', crate, async () => ({
+    ok: true,
+    json: async () => ({
+      classes: {
+        RepositoryCollection: {
+          inputs: [{ id: 'required', name: 'requiredProperty', required: true, multiple: false, type: ['text'] }]
+        }
+      }
+    })
+  })), /Property is required but missing from the entity/);
+  await assert.rejects(() => validateCrateMode('https://example.org/missing.json', crate, async () => ({ ok: false, status: 404 })), /HTTP 404/);
 });
 
 function fixture() {

@@ -1,6 +1,7 @@
 import postgres from 'postgres';
 import oni from 'oni-ocfl';
 import vocabs from 'language-data-commons-vocabs';
+import modes from 'ro-crate-modes';
 import excel from 'ro-crate-excel';
 import rocrate from 'ro-crate';
 import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
@@ -14,6 +15,7 @@ const { Collector, generateArcpId } = oni;
 const { languageProfileURI } = vocabs;
 const { Workbook } = excel;
 const { ROCrate } = rocrate;
+const defaultModeUrl = 'https://language-research-technology.github.io/ro-crate-modes/modes/comprehensive-ldac.json';
 
 export function createRunLogger(directory = process.env.CALL_LOG_DIR || 'logs') {
   mkdirSync(directory, { recursive: true });
@@ -38,10 +40,38 @@ export function repositoryPath(cliPath, envPath) {
   return path.resolve(cliPath || envPath || path.join(path.dirname(fileURLToPath(import.meta.url)), 'ocfl-repo'));
 }
 
-export function configureCollector(collector) {
+export function configureCollector(collector, env = process.env) {
   collector.namespace = collector.namespace || 'callcolln';
-  collector.repoPath = repositoryPath(collector.opts.repoPath, process.env.CALL_OCFL_REPO_PATH);
+  collector.repoPath = repositoryPath(collector.opts.repoPath, env.CALL_OCFL_REPO_PATH);
+  collector.modeValidator = collector.opts.validateWithMode || env.CALL_VALIDATE_MODE || collector.modeValidator;
   return collector.opts.template || null;
+}
+
+export async function validateCrateMode(modeFile, crate, fetchImpl = fetch) {
+  const modeLocation = modeFile === true ? defaultModeUrl : modeFile;
+  if (typeof modeLocation !== 'string' || modeLocation.length === 0) {
+    throw new Error('A mode file path or URL is required for profile validation');
+  }
+
+  let mode;
+  if (/^https?:\/\//i.test(modeLocation)) {
+    const response = await fetchImpl(modeLocation);
+    if (!response.ok) throw new Error(`Unable to load mode ${modeLocation}: HTTP ${response.status}`);
+    mode = await response.json();
+  } else {
+    mode = JSON.parse(await readFile(modeLocation, 'utf8'));
+  }
+
+  const results = modes.validate(mode, crate);
+  const errors = [];
+  for (const [entityId, entityResult] of Object.entries(results)) {
+    for (const property of Object.values(entityResult.props)) {
+      for (const error of property.errors) {
+        errors.push(`[${entityId}][${property.name}] ${error.description}`);
+      }
+    }
+  }
+  if (errors.length) throw new Error(`RO-Crate does not pass mode validation:\n${errors.join('\n')}`);
 }
 
 export function fileDirectories(env = process.env) {
@@ -436,6 +466,16 @@ async function main(logger) {
     const items = populateCrate(corpus.crate, collector.namespace, data, logger);
     const missingFiles = await attachFiles(corpus, items, data.items, fileDirectories(), logger);
     if (missingFiles) logger.warn(`${missingFiles} file reference(s) missing; the export will be incomplete.`);
+    if (collector.modeValidator) {
+      await corpus.crate.resolveContext();
+      corpus.crate.addEntity(collector.prov.scriptTool);
+      corpus.crate.addEntity(collector.prov.createAction);
+      await corpus._processFiles();
+      const modeLocation = collector.modeValidator === true ? defaultModeUrl : collector.modeValidator;
+      logger.info(`Validating crate using mode ${modeLocation}`);
+      await validateCrateMode(collector.modeValidator, corpus.crate);
+      collector.modeValidator = null;
+    }
     await corpus.addToRepo();
     const stored = collector.repo.object(corpus.id);
     await stored.load();

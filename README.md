@@ -37,6 +37,8 @@ echo CALL_PG_URL="postgres://<username>:<password>@example.com:5432/dbname" > .e
 
 The default OCFL storage root is `ocfl-repo` in this project directory. Collector creates it when it does not exist. Override it with `CALL_OCFL_REPO_PATH` in the environment or `--repo-path` on the command line; the command-line option takes precedence. The chosen absolute path is printed on startup. An existing root must already be a valid OCFL repository: choose a new, nonexistent path or initialize the directory as an OCFL repository if you see `Invalid storage root`. The exporter does not delete or overwrite an invalid directory.
 
+RO-Crate mode/profile validation is optional. Set `CALL_VALIDATE_MODE` to a local mode JSON file or URL to validate each generated crate before it is written to OCFL. The `--vm` / `--validate-with-mode` command-line option can also enable validation for one run and takes precedence over the environment variable. With neither set, mode validation is disabled. CALL validates the in-memory crate before calling the OCFL writer; mode-loading errors and validation failures stop the export.
+
 By default, the exporter searches `files/item_record_files` and `files/cover_images` relative to the working directory. Set `CALL_ITEM_RECORD_FILES_DIR` and `CALL_COVER_IMAGE_DIR` to use other paths. Each directory is searched recursively: `item_record_file_file_name` matches an item file and `cover_image_file_name` matches a cover image. Matching is exact and case-sensitive. Cover matches are included only when they are inside a directory named `original`, and each is linked to its item through both `hasPart` and `image`. All eligible matches are included, even when a name appears in multiple subdirectories. Missing matches are logged as errors and omitted; the export continues and is reported as incomplete. An unreadable source directory or another fatal error still stops the export. Symbolic links are not followed. Unreferenced files are not imported.
 
 Each run writes a separate timestamped log in `logs` in the working directory; set `CALL_LOG_DIR` to choose another directory. The log path is printed at startup. It contains item progress, warnings, missing-file errors, and fatal errors. A completed export with missing files exits successfully but is incomplete; check the log before using it. The log can contain item IDs, filenames, and local paths, so store it appropriately.
@@ -67,6 +69,15 @@ Run against the production database:
 ```bash
 npm run prod -- --template /path/to/template --namespace COLLECTION_ID
 ```
+
+To validate against a mode file for one run:
+
+```bash
+npm run prod -- --template /path/to/template --namespace COLLECTION_ID \
+    --vm https://language-research-technology.github.io/ro-crate-modes/modes/comprehensive-ldac.json
+```
+
+Alternatively, put `CALL_VALIDATE_MODE=https://.../mode.json` in the selected `.env` file to apply the mode on each run. A local JSON path is also accepted.
 
 ## Output
 
